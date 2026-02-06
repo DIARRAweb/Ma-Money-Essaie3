@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dashboard</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+<h1>MaliPay 💎</h1>
+</header>
+
+<main>
+<section class="dashboard-box">
+
+<h2 id="welcome"></h2>
+<p>Solde actuel</p>
+<p id="solde"></p>
+
+<button onclick="logout()">Déconnexion</button>
+
+<hr>
+
+<!-- 🔔 NOTIFICATIONS -->
+<h3 onclick="toggleNotifications()" style="cursor:pointer;">
+📩 Notifications (<span id="notifCount">0</span>)
+</h3>
+<div id="notifBox" style="display:none;"></div>
+
+<hr>
+
+<!-- 🔐 CHANGER MOT DE PASSE -->
+<h3 onclick="togglePassword()" style="cursor:pointer;">
+🔐 Changer mot de passe
+</h3>
+
+<div id="passwordBox" style="display:none;">
+<input id="oldPass" type="password" placeholder="Ancien mot de passe">
+<input id="newPass" type="password" placeholder="Nouveau mot de passe">
+<button onclick="changePassword()">Modifier</button>
+<p id="passMsg"></p>
+</div>
+
+<hr>
+
+<!-- 💸 TRANSFERT -->
+<h3>Envoyer de l'argent</h3>
+
+<input id="receiver" placeholder="Numéro destinataire">
+<input id="amount" type="number" placeholder="Montant FCFA">
+
+<button onclick="sendMoney()">Envoyer</button>
+<p id="message"></p>
+
+</section>
+</main>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.8.0/firebase-app.js";
+import { getDatabase, ref, get, update, push, remove } from "https://www.gstatic.com/firebasejs/12.8.0/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyD3XGP0vqqCwKftSvn1M72N_O0lxtIjzFc",
+  authDomain: "ma-money-2841e.firebaseapp.com",
+  databaseURL: "https://ma-money-2841e-default-rtdb.firebaseio.com",
+  projectId: "ma-money-2841e"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+
+let currentUser = JSON.parse(localStorage.getItem("loggedUser"));
+if(!currentUser) window.location.href = "login.html";
+
+const welcome = document.getElementById("welcome");
+const soldeBox = document.getElementById("solde");
+const messageBox = document.getElementById("message");
+const notifBox = document.getElementById("notifBox");
+const notifCount = document.getElementById("notifCount");
+
+welcome.innerText = "Bienvenue " + currentUser.name;
+
+// 🔄 CHARGER SOLDE
+async function loadBalance(){
+const snap = await get(ref(db, "users/" + currentUser.phone));
+currentUser = snap.val();
+localStorage.setItem("loggedUser", JSON.stringify(currentUser));
+soldeBox.innerText = currentUser.solde + " FCFA";
+}
+loadBalance();
+
+// 🔔 CHARGER NOTIFICATIONS
+async function loadNotifications(){
+const snap = await get(ref(db, "notifications/" + currentUser.phone));
+notifBox.innerHTML = "";
+let count = 0;
+
+if(snap.exists()){
+const data = snap.val();
+Object.entries(data).reverse().forEach(([id, n])=>{
+count++;
+notifBox.innerHTML += `
+<div class="user-card">
+<strong>${n.name}</strong><br>
+📱 ${n.phone}<br>
+💰 ${n.amount} FCFA<br>
+🕒 ${n.date}<br>
+<button onclick="deleteNotif('${id}')">🗑 Supprimer</button>
+</div>`;
+});
+}
+
+notifCount.innerText = count;
+}
+loadNotifications();
+
+// 🗑 SUPPRIMER NOTIF
+window.deleteNotif = async function(id){
+await remove(ref(db, "notifications/" + currentUser.phone + "/" + id));
+loadNotifications();
+};
+
+// 👁 TOGGLE NOTIFS
+window.toggleNotifications = function(){
+notifBox.style.display = notifBox.style.display === "none" ? "block" : "none";
+};
+
+// 🔐 TOGGLE PASSWORD BOX
+window.togglePassword = function(){
+document.getElementById("passwordBox").style.display =
+document.getElementById("passwordBox").style.display === "none" ? "block" : "none";
+};
+
+// 🔐 MODIFIER MOT DE PASSE
+window.changePassword = async function(){
+const oldPass = document.getElementById("oldPass").value;
+const newPass = document.getElementById("newPass").value;
+const passMsg = document.getElementById("passMsg");
+
+if(oldPass !== currentUser.password){
+passMsg.innerText = "❌ Ancien mot de passe incorrect";
+return;
+}
+
+if(newPass.length < 4){
+passMsg.innerText = "❌ Mot de passe trop court";
+return;
+}
+
+currentUser.password = newPass;
+await update(ref(db, "users/" + currentUser.phone), currentUser);
+
+passMsg.innerText = "✅ Mot de passe modifié";
+};
+
+// 💸 TRANSFERT ARGENT
+window.sendMoney = async function(){
+const receiverPhone = document.getElementById("receiver").value.trim();
+const amount = parseFloat(document.getElementById("amount").value);
+
+if(amount <= 0){
+messageBox.innerText = "Montant invalide";
+return;
+}
+
+const senderSnap = await get(ref(db, "users/" + currentUser.phone));
+const receiverSnap = await get(ref(db, "users/" + receiverPhone));
+const treasurySnap = await get(ref(db, "treasury"));
+
+if(!senderSnap.exists() || !receiverSnap.exists()){
+messageBox.innerText = "Compte introuvable";
+return;
+}
+
+let sender = senderSnap.val();
+let receiver = receiverSnap.val();
+let treasury = treasurySnap.exists() ? treasurySnap.val() : { balance:0, rate:0.01 };
+
+if(sender.frozen){
+messageBox.innerText = "Compte gelé";
+return;
+}
+
+let fee = amount * treasury.rate;
+let total = amount + fee;
+
+if(sender.solde < total){
+messageBox.innerText = "Solde insuffisant";
+return;
+}
+
+sender.solde -= total;
+receiver.solde += amount;
+treasury.balance += fee;
+
+await update(ref(db, "users/" + sender.phone), sender);
+await update(ref(db, "users/" + receiver.phone), receiver);
+await update(ref(db, "treasury"), treasury);
+
+// 📜 HISTORIQUE GLOBAL
+await push(ref(db, "history"), {
+from: sender.phone,
+to: receiver.phone,
+amount, fee,
+date: new Date().toLocaleString()
+});
+
+// 🔔 NOTIFICATION DESTINATAIRE
+await push(ref(db, "notifications/" + receiver.phone), {
+name: sender.name,
+phone: sender.phone,
+amount: amount,
+date: new Date().toLocaleString()
+});
+
+messageBox.innerText = "✅ Transfert réussi";
+loadBalance();
+loadNotifications();
+};
+
+// 🚪 LOGOUT
+window.logout = function(){
+localStorage.removeItem("loggedUser");
+window.location.href = "login.html";
+};
+</script>
+
+</body>
+</html>
